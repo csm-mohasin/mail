@@ -86,11 +86,11 @@ import { getFirestore, collection, query, orderBy, limit, onSnapshot, doc, setDo
 
 // ===== CONFIG =====
 const firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT.firebaseapp.com",
-  projectId: "YOUR_PROJECT",
+  apiKey: "AIzaSyDy-3xkoBReIuiGPn3tsQozyxRdBmoT9lE",
+  authDomain: "csmmail.firebaseapp.com",
+  projectId: "csmmail",
 };
-const API = "https://csm-mail.YOUR_SUBDOMAIN.workers.dev";
+const API = "https://csmmail.csm-mohasin.workers.dev";
 
 const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getFirestore(app);
 const $ = (s) => document.querySelector(s);
