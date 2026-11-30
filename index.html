@@ -243,6 +243,13 @@ input[type=file]::file-selector-button{font:inherit;color:var(--ink);background:
 </dialog>
 <div id="toast" hidden></div>
 
+<script>
+// show a message instead of an endless preloader if the app script fails
+setTimeout(() => {
+  const l = document.getElementById("loader");
+  if (!l.classList.contains("done")) l.insertAdjacentHTML("beforeend", "<p>লোড হচ্ছে না। ইন্টারনেট চেক করে reload দিন।</p>");
+}, 10000);
+</script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
@@ -275,4 +282,316 @@ const snippet = (m) => {
 };
 let mails = [], folder = "inbox", openId = null, replyId = "", draftId = null, unsub, unsubSet;
 let loaded = false, shown = "", fresh = new Set();
-let settings
+let settings = { sender: "CSM Mohasin", user: "hello", users: "", signature: "" };
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const list = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+const when = (m) => m.date?.toDate().toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) || "";
+const addr = (s) => (String(s).match(/<([^>]+)>/)?.[1] || String(s)).trim();
+const plain = (m) => m.text || new DOMParser().parseFromString(m.html || "", "text/html").body.textContent;
+function toast(t) {
+  $("#toast").textContent = t; $("#toast").hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => ($("#toast").hidden = true), 4000);
+}
+function shut(d) {
+  d.classList.add("closing");
+  setTimeout(() => { d.close(); d.classList.remove("closing"); }, 180);
+}
+document.addEventListener("pointerdown", (e) => {
+  const b = e.target.closest("button");
+  if (!b || b.disabled) return;
+  const r = b.getBoundingClientRect(), size = Math.max(r.width, r.height) * 2, w = document.createElement("i");
+  w.className = "wave";
+  w.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
+  b.append(w);
+  setTimeout(() => w.remove(), 500);
+});
+const patch = (id, data) => updateDoc(doc(db, "mails", id), data).catch((e) => toast(e.message));
+
+onAuthStateChanged(auth, (user) => {
+  $("#loader").classList.add("done");
+  loaded = false; shown = ""; openId = null;
+  $("#login").hidden = !!user; $("#app").hidden = !user;
+  unsub?.(); unsubSet?.(); mails = [];
+  if (!user) return;
+  render();
+  unsubSet = onSnapshot(doc(db, "settings", "main"), (d) => {
+    Object.assign(settings, d.data());
+    $("#users").innerHTML = [settings.user, ...list(settings.users)].map((u) => `<option value="${esc(u)}">`).join("");
+  }, (e) => toast(e.message));
+  unsub = onSnapshot(query(collection(db, "mails"), orderBy("date", "desc"), limit(300)), (snap) => {
+    const known = new Set(mails.map((m) => m.id));
+    mails = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const added = loaded ? mails.filter((m) => !known.has(m.id) && m.folder === "inbox" && !m.read) : [];
+    loaded = true;
+    if (added.length) {
+      added.forEach((m) => fresh.add(m.id));
+      setTimeout(() => added.forEach((m) => fresh.delete(m.id)), 2000);
+      toast(`নতুন মেইল: ${who(added[0].from)}`);
+    }
+    // keep an open mail from reloading on every update
+    if (!openId) render(); else nav();
+  }, (e) => toast(e.message));
+});
+$("#login").onsubmit = (e) => {
+  e.preventDefault();
+  signInWithEmailAndPassword(auth, $("#email").value, $("#pass").value).catch(() => toast("Login failed"));
+};
+$("#refresh").onclick = async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.classList.add("spin");
+  try {
+    const { added } = await api("/sync", {});
+    toast(added ? `${added}টি নতুন মেইল` : "নতুন মেইল নেই");
+  } catch (err) { toast(err.message); }
+  btn.disabled = false;
+  btn.classList.remove("spin");
+};
+let syncing = false;
+async function autoSync() {
+  if (syncing || document.hidden || !auth.currentUser) return;
+  syncing = true;
+  try { await api("/sync", {}); } catch (err) { console.warn(err.message); }
+  syncing = false;
+}
+// new mail arrives live through onSnapshot; this is only a backup
+setInterval(autoSync, 5 * 60 * 1000);
+$("#logout").onclick = () => signOut(auth);
+
+function nav() {
+  const el = $("#nav");
+  if (!el.children.length) {
+    el.innerHTML = `<i id="pill"></i><button class="primary" data-compose>${icon("compose")}Compose</button>` +
+      Object.entries(FOLDERS).map(([k, v]) =>
+        `<button data-folder="${k}">${icon(k === "starred" ? "star" : k)}${v}<span class="count"></span></button>`).join("");
+  }
+  const unread = mails.filter((m) => m.folder === "inbox" && !m.read).length;
+  el.querySelectorAll("[data-folder]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.folder === folder);
+    b.lastElementChild.textContent = b.dataset.folder === "inbox" && unread ? unread : "";
+  });
+  const on = el.querySelector(".on"), pill = $("#pill");
+  pill.style.height = on.offsetHeight + "px";
+  pill.style.transform = `translateY(${on.offsetTop}px)`;
+}
+
+// animate only when the screen changes, not on every data update
+function enter(key) {
+  const el = $("#main");
+  el.classList.toggle("enter", shown !== key);
+  if (shown !== key) {
+    el.scrollTop = 0;
+    clearTimeout(enter.t);
+    enter.t = setTimeout(() => el.classList.remove("enter"), 800);
+  }
+  shown = key;
+}
+const hue = (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const day = (m) => {
+  const d = m.date?.toDate() || new Date(), n = new Date();
+  if (d.toDateString() === n.toDateString()) return "Today";
+  n.setDate(n.getDate() - 1);
+  return d.toDateString() === n.toDateString() ? "Yesterday" : "Earlier";
+};
+
+function render() {
+  nav();
+  const m = mails.find((x) => x.id === openId);
+  $("#app").classList.toggle("reading", !!m);
+  if (m) return view(m);
+  openId = null;
+  if (!loaded) {
+    $("#main").innerHTML = `<div class="skel"><i></i><b></b></div>`.repeat(7);
+    return;
+  }
+  const q = $("#search").value.toLowerCase();
+  const rows = mails.filter((m) =>
+    (folder === "starred" ? m.starred && m.folder !== "trash" : m.folder === folder) &&
+    `${m.from} ${m.to} ${m.subject} ${m.text} ${m.html}`.toLowerCase().includes(q));
+  if (shown !== folder + "|list") enter(folder + "|list");
+  let group = "";
+  $("#main").innerHTML = (rows.map((m, i) => {
+    const name = m.folder === "inbox" ? who(m.from) : "To: " + (m.to || []).join(", ");
+    const label = day(m) !== group ? `<div class="title">${(group = day(m))}</div>` : "";
+    return label + `<div class="row ${m.read ? "" : "unread"} ${fresh.has(m.id) ? "fresh" : ""}" style="--i:${Math.min(i, 12)}" data-id="${esc(m.id)}">
+      <i class="avatar" style="--h:${hue(name)}">${esc(name.replace(/^To: /, "").charAt(0).toUpperCase())}</i>
+      <span class="who">${esc(name)}</span>
+      <div class="text"><span class="subj">${esc(m.subject)}</span><span class="dash"> - </span><span class="snip">${esc(snippet(m))}</span></div>
+      <time>${esc(short(m))}</time>
+      <button class="star ${m.starred ? "on" : ""}" data-star aria-label="Star">${icon("star")}</button>
+    </div>`;
+  }).join("") || `<div class="empty">${icon("inbox")}<p>কোনো মেইল নেই</p></div>`);
+}
+
+function view(m) {
+  enter(folder + "|" + m.id);
+  const btn = (act, ic, label) => `<button class="icon" data-act="${act}" title="${label}">${icon(ic)}<span>${label}</span></button>`;
+  $("#main").innerHTML = `<div class="view">
+    <div class="bar tools">
+      ${btn("back", "back", "Back")}
+      ${btn("unread", "unread", "Mark unread")}
+      ${m.folder === "trash" ? btn("restore", "restore", "Restore") : ""}
+      ${btn("delete", "trash", m.folder === "trash" ? "Delete forever" : "Delete")}
+    </div>
+    <h2>${esc(m.subject)}</h2>
+    <div class="meta">
+      <i class="avatar" style="--h:${hue(who(m.from))}">${esc(who(m.from).charAt(0).toUpperCase())}</i>
+      <div><b>${esc(who(m.from))}</b>${esc(addr(m.from))}<br>To: ${esc((m.to || []).join(", "))}<br>${esc(when(m))}</div>
+    </div>
+    <iframe sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
+    <div class="bar">${(m.attachments || []).map((a) =>
+      `<button ${a.id ? `data-att="${esc(a.id)}"` : "disabled"}>${icon("clip")}${esc(a.filename)}</button>`).join("")}</div>
+    <div class="bar replybar">
+      <button data-act="reply">${icon("reply")}Reply</button>
+      <button data-act="all">${icon("all")}Reply all</button>
+      <button data-act="forward">${icon("forward")}Forward</button>
+    </div>
+  </div>`;
+  $("#main iframe").srcdoc = `<base target="_blank">` +
+    (m.html || `<pre style="white-space:pre-wrap;font:15px/1.6 system-ui,sans-serif">${esc(m.text)}</pre>`);
+}
+
+function compose(v = {}) {
+  const f = $("#form");
+  f.reset();
+  f.from.value = v.from || settings.user;
+  f.sender.value = v.sender ?? settings.sender;
+  if (!v.draftId && settings.signature) v.body = `\n\n${settings.signature}${v.body || ""}`;
+  for (const k of ["to", "cc", "bcc", "subject", "body"]) f[k].value = v[k] || "";
+  replyId = v.replyId || ""; draftId = v.draftId || null;
+  $("#dlg").showModal();
+}
+
+function answer(m, type) {
+  const sent = m.folder === "sent";
+  const mine = (a) => addr(a).toLowerCase().endsWith("@mohasin.bro.bd");
+  const from = (sent ? [m.from] : [...m.to, ...(m.cc || [])]).find(mine);
+  const v = {
+    from: from ? addr(from).split("@")[0] : "",
+    body: `\n\n----- ${when(m)}, ${m.from} -----\n${plain(m)}`,
+    subject: (type === "forward" ? "Fwd: " : "Re: ") + m.subject.replace(/^(re|fwd):\s*/i, ""),
+  };
+  if (type !== "forward") {
+    v.to = sent ? m.to.join(", ") : m.from;
+    v.replyId = m.messageId;
+    if (type === "all") v.cc = [...(sent ? [] : m.to), ...(m.cc || [])].filter((a) => !mine(a)).join(", ");
+  }
+  compose(v);
+}
+
+$("#nav").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  $("#app").classList.remove("open");
+  if ("compose" in b.dataset) return compose();
+  folder = b.dataset.folder; openId = null; render();
+};
+$("#search").oninput = () => { openId = null; render(); };
+
+$("#main").onclick = async (e) => {
+  const row = e.target.closest(".row");
+  if (row) {
+    const m = mails.find((x) => x.id === row.dataset.id);
+    if (e.target.closest("[data-star]")) return patch(m.id, { starred: !m.starred });
+    if (m.folder === "draft") {
+      return compose({ sender: m.sender, from: m.from, to: m.to.join(", "), cc: m.cc.join(", "), bcc: m.bcc.join(", "),
+        subject: m.subject, body: m.text, replyId: m.messageId, draftId: m.id });
+    }
+    openId = m.id; render();
+    if (!m.read) patch(m.id, { read: true });
+    return;
+  }
+  const m = mails.find((x) => x.id === openId), b = e.target.closest("button");
+  if (!m || !b) return;
+  if (b.dataset.att) {
+    try {
+      const r = await api(`/attachment?email=${encodeURIComponent(m.id)}&id=${encodeURIComponent(b.dataset.att)}`);
+      location.href = r.url;
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  const act = b.dataset.act;
+  if (["reply", "all", "forward"].includes(act)) return answer(m, act);
+  if (act === "unread") patch(m.id, { read: false });
+  if (act === "restore") patch(m.id, { folder: m.prevFolder || "inbox" });
+  if (act === "delete") {
+    if (m.folder !== "trash") patch(m.id, { folder: "trash", prevFolder: m.folder });
+    else if (confirm("স্থায়ীভাবে মুছবেন?")) deleteDoc(doc(db, "mails", m.id));
+    else return;
+  }
+  openId = null; render();
+};
+
+async function api(path, body) {
+  const r = await fetch(API + path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `Bearer ${await auth.currentUser.getIdToken()}`, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+
+const toBase64 = (file) => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok({ filename: file.name, content: r.result.split(",")[1] });
+  r.onerror = no;
+  r.readAsDataURL(file);
+});
+
+$("#form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, btn = f.querySelector(".primary"), files = [...f.files.files];
+  if (!list(f.to.value).length) return toast("To দিন");
+  if (files.reduce((s, x) => s + x.size, 0) > 10e6) return toast("Attachment সর্বোচ্চ 10MB");
+  btn.disabled = true;
+  try {
+    const r = await api("/send", {
+      name: f.sender.value, from: f.from.value, to: list(f.to.value), cc: list(f.cc.value), bcc: list(f.bcc.value),
+      subject: f.subject.value, inReplyTo: replyId,
+      html: `<div style="white-space:pre-wrap">${esc(f.body.value)}</div>`,
+      attachments: await Promise.all(files.map(toBase64)),
+    });
+    if (draftId) await deleteDoc(doc(db, "mails", draftId));
+    shut($("#dlg"));
+    toast(r.saved ? "পাঠানো হয়েছে ✓" : "পাঠানো হয়েছে, কিন্তু history save হয়নি");
+  } catch (err) { toast(err.message); }
+  btn.disabled = false;
+};
+
+$("#draft").onclick = async () => {
+  const f = $("#form");
+  const ref = draftId ? doc(db, "mails", draftId) : doc(collection(db, "mails"));
+  try {
+    await setDoc(ref, {
+      folder: "draft", sender: f.sender.value, from: f.from.value, to: list(f.to.value), cc: list(f.cc.value), bcc: list(f.bcc.value),
+      subject: f.subject.value, text: f.body.value, html: "", messageId: replyId,
+      attachments: [], date: new Date(), read: true, starred: false,
+    });
+    shut($("#dlg")); toast("Draft saved");
+  } catch (err) { toast(err.message); }
+};
+$("#menu").onclick = () => { $("#app").classList.add("open"); nav(); };
+$("#shade").onclick = () => $("#app").classList.remove("open");
+$("#fab").onclick = () => compose();
+$("#gear").onclick = () => {
+  $("#app").classList.remove("open");
+  for (const k in settings) if ($("#setForm")[k]) $("#setForm")[k].value = settings[k];
+  $("#setDlg").showModal();
+};
+$("#setClose").onclick = () => shut($("#setDlg"));
+$("#setForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(e.target));
+  data.user = data.user.trim().toLowerCase() || "hello";
+  try {
+    await setDoc(doc(db, "settings", "main"), data);
+    shut($("#setDlg")); toast("Saved ✓");
+  } catch (err) { toast(err.message); }
+};
+$("#close").onclick = () => shut($("#dlg"));
+</script>
+</body>
+</html>
