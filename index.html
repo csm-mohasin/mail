@@ -330,7 +330,7 @@ input[type=file]::file-selector-button{font:inherit;color:var(--ink);background:
     <div class="bar"><button class="primary">Save</button></div>
   </form>
 </dialog>
-<div id="toast" hidden></div>
+<div id="toast" popover="manual" hidden></div>
 
 <script>
 // show a message instead of an endless preloader if the app script fails
@@ -386,13 +386,13 @@ function toast(t) {
   el.textContent = t;
   el.hidden = false;
   // popover keeps the toast above open dialogs
-  if (el.showPopover) { if (el.matches(":popover-open")) el.hidePopover(); el.showPopover(); }
+  try { el.hidePopover(); el.showPopover(); } catch {}
   el.classList.remove("out");
   clearTimeout(toast.t); clearTimeout(toast.h);
   toast.t = setTimeout(() => {
     el.classList.add("out");
-    toast.h = setTimeout(() => { el.hidePopover?.(); el.hidden = true; }, 250);
-  }, 3500);
+    toast.h = setTimeout(() => { try { el.hidePopover(); } catch {} el.hidden = true; }, 250);
+  }, 2000);
 }
 
 let audio;
